@@ -435,6 +435,32 @@ class TestOrtDataset:
         s2, _model2, _objective2 = ds2.setup_analysis()
         np.testing.assert_allclose(s2[1].thick.value, 2000)
 
+    @pytest.mark.parametrize("q_unit", ["1/angstrom", "1/nm"])
+    def test_save_preserves_orso_data(self, q_unit):
+        # The unit conversions done when loading ORSO data should not leak into
+        # the ORSO dataset, otherwise they're applied again each time the
+        # dataset is saved and reloaded.
+        x = np.linspace(0.01, 0.3, 20)
+        data = np.c_[x, x**-4, 0.05 * x**-4, 0.02 * x]
+
+        header = fio.orso.Orso.empty()
+        header.columns = [
+            fio.base.Column(name="Qz", unit=q_unit),
+            fio.base.Column(name="R"),
+            fio.base.ErrorColumn(error_of="R", value_is="sigma"),
+            fio.base.ErrorColumn(error_of="Qz", value_is="sigma"),
+        ]
+        orso = fio.orso.OrsoDataset(header, data.copy())
+
+        ds = OrsoDataset(orso)
+        assert_equal(orso.data, data)
+
+        ds.save(self.tmp_path / "resaved.ort")
+        ds2 = OrsoDataset(self.tmp_path / "resaved.ort")
+        np.testing.assert_allclose(ds2.orso[0].data, data)
+        np.testing.assert_allclose(ds2.x, ds.x)
+        np.testing.assert_allclose(ds2.x_err, ds.x_err)
+
     def test_ort_load(self):
         f = self.pth / "ORSO_data.ort"
         assert f.exists()

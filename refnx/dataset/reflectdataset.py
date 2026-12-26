@@ -215,7 +215,9 @@ class OrsoDataset(Data1D):
         """
         header = self.orso[0].info
 
-        _data = self.orso[0].data[:, :4].T
+        # work on a copy, otherwise the unit conversions below are also applied
+        # to the data held by the ORSO dataset, which is what gets saved.
+        _data = self.orso[0].data[:, :4].T.copy()
 
         # figure out if data was in 1/nm or 1/angstrom
         # internally refnx uses reciprocal angstrom
