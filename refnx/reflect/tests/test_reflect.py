@@ -1063,6 +1063,75 @@ class TestReflect:
         ):
             model(q, x_err=q_err[:, 0])
 
+    @pytest.mark.parametrize("q_offsets", [0.002, [0.001, 0, 0, 0.003]])
+    @pytest.mark.parametrize("dq_type", ["constant", "pointwise"])
+    def test_PolarisedReflectModel_q_offsets(self, q_offsets, dq_type):
+        # q_offsets should be applied irrespective of which spin channels are
+        # requested.
+        s = SLD(0.0) | MagneticSlab(200, 4, 3, 1, 90) | SLD(2.07)(0, 3)
+        model = PolarisedReflectModel(
+            s, dq_type=dq_type, q_offsets=q_offsets, bkgs=0
+        )
+
+        _q = np.geomspace(0.01, 0.2, 50)
+        q = np.full((100, 4), np.nan)
+        q[:50, 0] = _q
+        q[50:, 3] = _q
+        nsf = model(q, x_err=0.05 * q)
+
+        # NSF reflectivity is an unpolarised calculation with nuclear +/-
+        # magnetic SLD
+        offsets = np.broadcast_to(q_offsets, 4)
+        for spin, sld, offset, r in [
+            (SpinChannel.UP_UP, 5.0, offsets[0], nsf[:50]),
+            (SpinChannel.DOWN_DOWN, 3.0, offsets[3], nsf[50:]),
+        ]:
+            s_nsf = SLD(0.0) | SLD(sld)(200, 3) | SLD(2.07)(0, 3)
+            expected = ReflectModel(
+                s_nsf, dq_type=dq_type, q_offset=offset, bkg=0
+            )(_q, x_err=0.05 * _q)
+            assert_allclose(r, expected)
+
+            # single spin channel
+            single = model.model(_q, x_err=0.05 * _q, spin=spin)
+            assert_allclose(single, expected, rtol=1e-6)
+
+    def test_PolarisedReflectModel_Aguide(self):
+        # reversing the applied field swaps the UU and DD channels
+        s = SLD(0.0) | MagneticSlab(200, 4, 3, 1, 90) | SLD(2.07)(0, 3)
+        q = np.geomspace(0.01, 0.2, 50)
+        slabs = s.slabs()[:, [0, 1, 2, 3, 5, 6]]
+        up, down = SpinChannel.UP_UP, SpinChannel.DOWN_DOWN
+
+        m270 = PolarisedReflectModel(s, dq=0, bkgs=0)
+        m90 = PolarisedReflectModel(s, dq=0, bkgs=0, Aguide=90)
+        uu = m90.model(q, spin=up)
+        assert_allclose(
+            uu, reflectivity(q, slabs, dq=0, spin=up, Aguide=90), rtol=1e-6
+        )
+        assert_allclose(uu, m270.model(q, spin=down), rtol=1e-6)
+
+        # memoised reflectivity shouldn't be used if Aguide changes
+        m90.Aguide = 270
+        assert_allclose(
+            m90.model(q, spin=up), m270.model(q, spin=up), rtol=1e-6
+        )
+
+    def test_PolarisedReflectModel_single_parameters(self):
+        # Parameters provided by the user should be used by the model
+        s = SLD(0.0) | MagneticSlab(200, 4, 3, 1, 90) | SLD(2.07)(0, 3)
+        scale = Parameter(0.9, vary=True, bounds=(0.8, 1.1))
+        bkg = Parameter(1e-6, vary=True, bounds=(0, 1e-5))
+        q_offset = Parameter(0.001, vary=True, bounds=(-0.002, 0.002))
+
+        model = PolarisedReflectModel(
+            s, scales=scale, bkgs=bkg, q_offsets=q_offset
+        )
+        assert model.scale is scale
+        assert model.bkg is bkg
+        assert model.q_offset is q_offset
+        assert len(model.parameters.varying_parameters()) == 3
+
     def test_repr_PolarisedReflectModel(self):
         air = SLD(0.0)
         l1 = MagneticSlab(200, 4, 0, 1, 180)
