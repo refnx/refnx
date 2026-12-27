@@ -33,6 +33,7 @@ class _MemoisingReflectivityKernel:
         self._memoised_x = None
         self._memoised_slabs = None
         self._memoised_reflectivity = None
+        self._memoised_Aguide = None
         self.updated = False
         self.c = {
             SpinChannel.UP_UP: 0,
@@ -51,6 +52,7 @@ class _MemoisingReflectivityKernel:
             self.updated
             and np.array_equal(self._memoised_x, x)
             and np.array_equal(self._memoised_slabs, slabs)
+            and self._memoised_Aguide == self.Aguide
         ):
             return self._memoised_reflectivity[self.c[self.spin]].reshape(shp)
 
@@ -65,6 +67,7 @@ class _MemoisingReflectivityKernel:
         self._memoised_reflectivity = R
         self._memoised_slabs = slabs
         self._memoised_x = x
+        self._memoised_Aguide = self.Aguide
         self.updated = True
         return R[self.c[self.spin]].reshape(shp)
 
@@ -143,7 +146,7 @@ class PolarisedReflectModel(ReflectModel):
                 )
             self._scale = Parameters(name="scales", data=_s)
         else:
-            self._scale = Parameter(scales, name="scale")
+            self._scale = possibly_create_parameter(scales, name="scale")
 
         if hasattr(bkgs, "__iter__"):
             _s = [possibly_create_parameter(v) for v in bkgs]
@@ -153,7 +156,7 @@ class PolarisedReflectModel(ReflectModel):
                 )
             self._bkg = Parameters(name="bkgs", data=_s)
         else:
-            self._bkg = Parameter(bkgs, name="bkg")
+            self._bkg = possibly_create_parameter(bkgs, name="bkg")
 
         if hasattr(q_offsets, "__iter__"):
             _s = [possibly_create_parameter(v) for v in q_offsets]
@@ -163,12 +166,14 @@ class PolarisedReflectModel(ReflectModel):
                 )
             self._q_offset = Parameters(name="q_offsets", data=_s)
         else:
-            self._q_offset = Parameter(q_offsets, name="q_offset")
+            self._q_offset = possibly_create_parameter(
+                q_offsets, name="q_offset"
+            )
 
         # update internal parameter view
         self.structure = structure
         self.Aguide = Aguide
-        self._memoising_kernel = _MemoisingReflectivityKernel()
+        self._memoising_kernel = _MemoisingReflectivityKernel(Aguide=Aguide)
 
     def __repr__(self):
         return (
@@ -301,6 +306,14 @@ class PolarisedReflectModel(ReflectModel):
         else:
             bkg = [self.bkg.value] * 4
 
+        if isinstance(self.q_offset, Parameters):
+            q_offset = np.array(self.q_offset)
+        else:
+            q_offset = [self.q_offset.value] * 4
+
+        # Aguide may have been changed since the kernel was created
+        self._memoising_kernel.Aguide = self.Aguide
+
         if spin != "all":
             # calculate single spin channel
             self._memoising_kernel.spin = spin
@@ -315,12 +328,13 @@ class PolarisedReflectModel(ReflectModel):
                 dq=x_err,
                 threads=self.threads,
                 quad_order=self.quad_order,
+                q_offset=q_offset[idx],
                 fkernel=self._memoising_kernel,
             )
             return _R
 
         # calculate all spin channels at once
-        _x_union = self._calculate_x_union(x)
+        _x_union = self._calculate_x_union(x, q_offset)
         _x_err_union = self._calculate_x_err_union(x, x_err)
         active_spins = self._active_spins(x)
 
@@ -340,7 +354,7 @@ class PolarisedReflectModel(ReflectModel):
             and not is_there_spin_flip(slabs)
         ):
             return self._calculate_nsf_only(
-                active_spins, slabs, x, x_err, scale, bkg
+                active_spins, slabs, x, x_err, scale, bkg, q_offset
             )
 
         # calculate smeared reflectivity on the entire _x_union
@@ -365,15 +379,10 @@ class PolarisedReflectModel(ReflectModel):
 
         return R_union
 
-    def _calculate_x_union(self, x):
-        if isinstance(self.q_offset, Parameters):
-            q_offsets = np.array(self.q_offset)
-        else:
-            q_offsets = [self.q_offset.value] * 4
-
+    def _calculate_x_union(self, x, q_offset):
         _x = x.copy()
         for idx in range(4):
-            _x[:, idx] += q_offsets[idx]
+            _x[:, idx] += q_offset[idx]
 
         return np.nanmax(_x, axis=1)
 
@@ -397,7 +406,9 @@ class PolarisedReflectModel(ReflectModel):
     def _active_spins(self, x):
         return np.any(np.isfinite(x), axis=0)
 
-    def _calculate_nsf_only(self, active_spins, slabs, x, x_err, scale, bkg):
+    def _calculate_nsf_only(
+        self, active_spins, slabs, x, x_err, scale, bkg, q_offset
+    ):
         """
         Calculates NSF reflectivities only.
 
@@ -431,6 +442,8 @@ class PolarisedReflectModel(ReflectModel):
             Length-4 sequence containing the scale factors for each spin channel.
         bkg : sequence
             Length-4 sequence containing the backgrounds for each spin channel.
+        q_offset : sequence
+            Length-4 sequence containing the q offsets for each spin channel.
         """
         R_union = np.zeros(len(x))
 
@@ -457,6 +470,7 @@ class PolarisedReflectModel(ReflectModel):
                 dq=xuu_err,
                 threads=self.threads,
                 quad_order=self.quad_order,
+                q_offset=q_offset[0],
             )
             R_union[msk] = _R * scale[0] + bkg[0]
 
@@ -475,6 +489,7 @@ class PolarisedReflectModel(ReflectModel):
                 dq=xdd_err,
                 threads=self.threads,
                 quad_order=self.quad_order,
+                q_offset=q_offset[3],
             )
             R_union[msk] = _R * scale[3] + bkg[3]
 
